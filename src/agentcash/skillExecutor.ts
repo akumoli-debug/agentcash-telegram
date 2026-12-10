@@ -1,3 +1,4 @@
+import { EXA_SEARCH_URL, quoteExaSearch } from "./exaSearch.js";
 import { z } from "zod";
 import crypto from "node:crypto";
 import type { AppConfig } from "../config.js";
@@ -17,6 +18,8 @@ import { AgentCashClient, type AgentCashFetchResult } from "./agentcashClient.js
 import { PolicyEngine } from "../policy/PolicyEngine.js";
 
 export type SkillName = "research" | "enrich" | "generate";
+
+export type SkillRoute = SkillName | "exa";
 
 export interface SkillExecutionContext {
   telegramId: string;
@@ -152,7 +155,8 @@ const generateSkill: SkillDefinition<string> = {
   }
 };
 
-const skillDefinitions: Record<SkillName, SkillDefinition<string>> = {
+const skillDefinitions: Record<SkillRoute, SkillDefinition<string>> = {
+  exa: { ...researchSkill, endpoint: EXA_SEARCH_URL },
   research: researchSkill,
   enrich: enrichSkill,
   generate: generateSkill
@@ -189,12 +193,12 @@ export class SkillExecutor {
     this.policyEngine = policyEngine ?? new PolicyEngine(db, config);
   }
 
-  getSkillDefinition(name: SkillName): SkillDefinition<string> {
+  getSkillDefinition(name: SkillRoute): SkillDefinition<string> {
     return skillDefinitions[name];
   }
 
   async execute(
-    skillName: SkillName,
+    skillName: SkillRoute,
     rawInput: string,
     context: SkillExecutionContext
   ): Promise<SkillExecutionResult> {
@@ -218,7 +222,7 @@ export class SkillExecutor {
 
       const balance = await this._getBalance(wallet, userHash, skill.name);
 
-      const { quotedCostCents, isDevUnquoted } = await this._getQuote(
+      const { quotedCostCents, quotedMicroUsdc, isDevUnquoted } = await this._getQuote(
         wallet,
         skill,
         body,
@@ -284,7 +288,10 @@ export class SkillExecutor {
       }
 
       const balanceCents = usdcBalanceToCents(balance.usdcBalance);
-      if (balanceCents !== undefined && balanceCents < quotedCostCents) {
+      const insufficientBalance = quotedMicroUsdc !== undefined && balance.usdcBalance !== undefined
+        ? balance.usdcBalance < quotedMicroUsdc / 1_000_000
+        : balanceCents !== undefined && balanceCents < quotedCostCents;
+      if (balanceCents !== undefined && insufficientBalance) {
         this.db.logPreflightAttempt({
           userHash,
           walletId: wallet.id,
@@ -308,7 +315,9 @@ export class SkillExecutor {
       }
 
       const hardCapCents = Math.round(this.config.HARD_SPEND_CAP_USDC * 100);
-      const maxApprovedCostCents = Math.min(Math.max(quotedCostCents * 2, quotedCostCents + 10), hardCapCents);
+      const maxApprovedCostCents = quotedMicroUsdc === undefined
+        ? Math.min(Math.max(quotedCostCents * 2, quotedCostCents + 10), hardCapCents)
+        : quotedCostCents;
       const expiresAt = new Date(
         Date.now() + this.config.PENDING_CONFIRMATION_TTL_SECONDS * 1000
       ).toISOString();
@@ -323,6 +332,7 @@ export class SkillExecutor {
         canonicalRequestJson: canonicalJson,
         requestHash,
         quotedCostCents,
+        quotedMicroUsdc,
         maxApprovedCostCents,
         isDevUnquoted,
         expiresAt,
@@ -342,9 +352,12 @@ export class SkillExecutor {
         policyDecision.outcome === "require_group_admin_approval";
 
       if (needsConfirmation) {
+        const quotedPrice = quotedMicroUsdc === undefined
+          ? formatUsdCents(quotedCostCents)
+          : `${quotedMicroUsdc / 1_000_000} USDC`;
         const costLine = isDevUnquoted
           ? `This ${skill.name} call may incur a charge (dev mode: price unknown).`
-          : `This ${skill.name} call is quoted at ${formatUsdCents(quotedCostCents)}.`;
+          : `This ${skill.name} call is quoted at ${quotedPrice}.`;
         const capLine =
           policyDecision.policyType === "first_spend"
             ? "This is the first spend from this wallet."
@@ -564,7 +577,9 @@ export class SkillExecutor {
         throw new AgentCashError("Wallet not found for this confirmation.");
       }
 
-      const skill = this.getSkillDefinition(quote.skill as SkillName);
+      const route = quote.skill === "research" && quote.endpoint === EXA_SEARCH_URL
+        ? "exa" : quote.skill as SkillName;
+      const skill = this.getSkillDefinition(route);
       const requestBody = JSON.parse(quote.canonical_request_json) as Record<string, unknown>;
 
         return this._runApprovedQuote(quoteId, wallet, requestBody, skill, quote.user_hash);
@@ -647,8 +662,12 @@ export class SkillExecutor {
     body: Record<string, unknown>,
     userHash: string,
     requestHash: string
-  ): Promise<{ quotedCostCents: number; isDevUnquoted: boolean }> {
+  ): Promise<{ quotedCostCents: number; quotedMicroUsdc?: number; isDevUnquoted: boolean }> {
     try {
+      if (skill.endpoint === EXA_SEARCH_URL) {
+        const quotedMicroUsdc = await quoteExaSearch(body, this.config.AGENTCASH_TIMEOUT_MS);
+        return { quotedMicroUsdc, quotedCostCents: Math.ceil(quotedMicroUsdc / 10_000), isDevUnquoted: false };
+      }
       const checkResult = await this.agentcashClient.checkEndpoint(wallet, skill.endpoint, body);
       const quotedCostCents = checkResult.estimatedCostCents;
 
@@ -671,7 +690,7 @@ export class SkillExecutor {
         throw error;
       }
 
-      if (this.config.ALLOW_UNQUOTED_DEV_CALLS) {
+      if (skill.endpoint !== EXA_SEARCH_URL && this.config.ALLOW_UNQUOTED_DEV_CALLS) {
         this.logger.warn(
           { skill: skill.name, userHash, requestHash },
           "dev: ALLOW_UNQUOTED_DEV_CALLS proceeding without bounded quote"
@@ -760,7 +779,8 @@ export class SkillExecutor {
 
     try {
       const fetchResult = await this.agentcashClient.fetchJson(wallet, skill.endpoint, requestBody, {
-        idempotencyKey: upstreamIdempotencyKey
+        idempotencyKey: upstreamIdempotencyKey,
+        maxMicroUsdc: quote.quoted_micro_usdc ?? undefined
       });
       const responseHash = hashSensitiveValue(
         JSON.stringify(fetchResult.data),
@@ -784,12 +804,13 @@ export class SkillExecutor {
         idempotencyKey: upstreamIdempotencyKey,
         status: "success",
         estimatedCostCents: quote.quoted_cost_cents,
-        quotedPriceUsdc: Number((quote.quoted_cost_cents / 100).toFixed(6)),
+        quotedPriceUsdc: quote.quoted_micro_usdc !== null
+          ? quote.quoted_micro_usdc / 1_000_000 : quote.quoted_cost_cents / 100,
         actualCostCents: fetchResult.actualCostCents ?? null,
-        actualPriceUsdc:
+        actualPriceUsdc: fetchResult.actualPriceUsdc ?? (
           fetchResult.actualCostCents === undefined
             ? null
-            : Number((fetchResult.actualCostCents / 100).toFixed(6)),
+            : fetchResult.actualCostCents / 100),
         requestHash: quote.request_hash,
         responseHash,
         txHash: fetchResult.txHash ?? null

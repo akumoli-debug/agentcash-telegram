@@ -148,6 +148,7 @@ export const schemaStatements = [
       canonical_request_json TEXT NOT NULL,
       request_hash TEXT NOT NULL,
       quoted_cost_cents INTEGER NOT NULL,
+      quoted_micro_usdc INTEGER,
       max_approved_cost_cents INTEGER NOT NULL,
       is_dev_unquoted INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','executing','succeeded','expired','canceled','failed','execution_unknown')),
