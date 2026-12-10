@@ -131,7 +131,8 @@ More diagrams:
 | `/balance` | private | stable MVP |
 | `/cap [show\|off\|amount]` | private | stable MVP |
 | `/research <topic>` | private | agentic workflow demo |
-| `/search <query>` / `/exa <query>` | private | stable single-call Exa search |
+| `/exa <query>` | private | direct Exa search paid by AgentCash via x402 |
+| `/search <query>` | private | single-call Exa search through StableEnrich |
 | `/enrich <email or company>` | private | stable MVP |
 | `/generate <prompt>` | private | stable MVP |
 | `/history` | private | stable MVP |
@@ -159,6 +160,12 @@ More diagrams:
 | `/groupwallet spend users` | group/supergroup (admin) | experimental |
 | `/groupwallet spend skills` | group/supergroup | experimental |
 | `/groupwallet export` | group/supergroup (admin) | experimental |
+
+#### Direct Exa search with x402
+
+In a private chat, send `/exa find the Coinbase announcement about Exa search`. The bot sends the query to `POST https://api.exa.ai/search` and reads the USDC price from Exa’s HTTP 402 response. Fund the bot wallet shown by `/deposit` with USDC on Base. The wallet covers the search, so you can use this command without an Exa API key.
+
+The bot applies the wallet’s existing `research` policy. When approval is required, it shows the exact quote in USDC. AgentCash submits the approved search over x402 with that amount as its spending limit. The reply lists up to three matching pages. The ledger stores the Exa endpoint and the quoted price, and records the transaction hash when AgentCash supplies a receipt. Whole-cent budget checks round sub-cent quotes up. [Exa x402 quickstart](https://exa.ai/docs/integrations/payments/x402/quickstart)
 
 ### Discord
 

@@ -1,5 +1,5 @@
 import type { Context } from "telegraf";
-import { type SkillExecutor, type SkillName } from "../agentcash/skillExecutor.js";
+import { type SkillExecutor, type SkillRoute } from "../agentcash/skillExecutor.js";
 import type { AppConfig } from "../config.js";
 import { runSkillCommand } from "../core/commandHandlers.js";
 import type { AppDatabase } from "../db/client.js";
@@ -17,7 +17,7 @@ export interface SkillCommandDeps {
   db: AppDatabase;
   walletManager: WalletManager;
   skillExecutor: SkillExecutor;
-  skillName: SkillName;
+  skillName: SkillRoute;
 }
 
 export function createSkillCommand(deps: SkillCommandDeps) {

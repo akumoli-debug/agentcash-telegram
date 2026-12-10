@@ -9,7 +9,7 @@ import {
 import { ExecutionReconciler } from "../src/workers/executionReconciler.js";
 import type { AppConfig } from "../src/config.js";
 import type { AppLogger } from "../src/lib/logger.js";
-import type { AgentCashClient } from "../src/agentcash/agentcashClient.js";
+import { AgentCashClient } from "../src/agentcash/agentcashClient.js";
 import type { WalletManager } from "../src/wallets/walletManager.js";
 import type { UserRow, WalletRow } from "../src/db/client.js";
 import { QuoteError, SpendingCapError, InsufficientBalanceError } from "../src/lib/errors.js";
@@ -173,6 +173,71 @@ describe("Phase 1 - Quote failure does not execute", () => {
   });
 
   afterEach(() => db.close());
+
+  it("keeps Exa's exact quote through confirmation, payment and the transaction ledger", async () => {
+    const challenge = {
+      x402Version: 2,
+      accepts: [{
+        scheme: "exact", network: "eip155:8453",
+        asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", amount: "4000"
+      }]
+    };
+    const probe = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, {
+      status: 402,
+      headers: { "payment-required": Buffer.from(JSON.stringify(challenge)).toString("base64") }
+    }));
+    const url = "https://api.exa.ai/search";
+    const query = "find Exa docs";
+    const body = { query, numResults: 5, type: "neural" };
+    const config = makeConfig({ CUSTODY_MODE: "local_cli" });
+    const client = new AgentCashClient(config);
+    // Only the subprocess is mocked. Exercise the real argument builder and receipt parser.
+    const cli = vi.spyOn(client as unknown as {
+      runJsonCommand(args: string[], input: unknown): Promise<Record<string, unknown>>
+    }, "runJsonCommand").mockResolvedValue({
+      success: true,
+      data: { results: [{ title: "Exa docs", url: "https://exa.ai/docs" }] },
+      metadata: { protocol: "x402", network: "base", price: "$0.004", payment: { success: true, transactionHash: "0xreceipt" } }
+    });
+    const executor = makeExecutor(db, config, {
+      getBalance: vi.fn().mockResolvedValue({ usdcBalance: 0.004, raw: {} }),
+      fetchJson: client.fetchJson.bind(client)
+    });
+    try {
+      const pending = await executor.execute("exa", query, { ...baseContext, forceConfirmation: true });
+      if (pending.type !== "confirmation_required") throw new Error("expected confirmation");
+      expect(probe).toHaveBeenCalledWith(url, expect.objectContaining({ method: "POST" }));
+      expect(JSON.parse(String(probe.mock.calls[0]?.[1]?.body))).toEqual(body);
+      expect(pending.text).toContain("0.004 USDC");
+      expect(db.getQuote(pending.quoteId)).toMatchObject({ endpoint: url, skill: "research", quoted_micro_usdc: 4000, quoted_cost_cents: 1 });
+      expect(cli).not.toHaveBeenCalled();
+      const result = await executor.executeApprovedQuote(pending.quoteId, baseContext);
+      expect(result.text).toContain("Exa docs");
+      expect(cli.mock.calls[0]?.[0]).toEqual(["fetch", url, "--payment-protocol", "x402", "--payment-network", "base",
+        "--max-amount", "0.004", "-m", "POST", "-b", db.getQuote(pending.quoteId)!.canonical_request_json]);
+      expect(db.sqlite.prepare("SELECT endpoint, quoted_price_usdc, actual_price_usdc, tx_hash FROM transactions").get()).toEqual({
+        endpoint: url, quoted_price_usdc: 0.004, actual_price_usdc: 0.004, tx_hash: "0xreceipt"
+      });
+      await expect(executor.executeApprovedQuote(pending.quoteId, baseContext)).rejects.toThrow(QuoteError);
+      expect(cli).toHaveBeenCalledTimes(1);
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  it("blocks /exa when Exa offers only another chain, including in unquoted dev mode", async () => {
+    const probe = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
+      x402Version: 2, accepts: [{ scheme: "exact", network: "solana:mainnet", asset: "USDC", amount: "4000" }]
+    }, { status: 402 }));
+    const fetchJson = vi.fn();
+    try {
+      const executor = makeExecutor(db, makeConfig({ ALLOW_UNQUOTED_DEV_CALLS: true }), { fetchJson });
+      await expect(executor.execute("exa", "example search", baseContext)).rejects.toThrow(QuoteError);
+      expect(fetchJson).not.toHaveBeenCalled();
+    } finally {
+      probe.mockRestore();
+    }
+  });
 
   it("does not execute when checkEndpoint fails (safe fail)", async () => {
     const executor = makeExecutor(db, makeConfig({ ALLOW_UNQUOTED_DEV_CALLS: false }), {

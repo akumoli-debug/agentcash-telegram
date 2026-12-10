@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { SkillExecutor, SkillName } from "../agentcash/skillExecutor.js";
+import type { SkillExecutor, SkillRoute } from "../agentcash/skillExecutor.js";
 import type { AppConfig } from "../config.js";
 import type { AppDatabase, HistoryEntry } from "../db/client.js";
 import { ValidationError } from "../lib/errors.js";
@@ -149,7 +149,7 @@ export async function runHistoryCommand(ctx: CommandContext, deps: SharedCommand
 export async function runSkillCommand(
   ctx: CommandContext,
   deps: SharedCommandDeps,
-  skillName: SkillName,
+  skillName: SkillRoute,
   rawInput: string,
   options?: { forceConfirmation?: boolean }
 ): Promise<void> {
@@ -228,7 +228,9 @@ function formatHistoryEntry(entry: HistoryEntry, index: number): string {
   });
 
   let cost = "---";
-  if (entry.actual_cost_cents !== null) {
+  if (entry.actual_price_usdc != null) {
+    cost = `$${entry.actual_price_usdc.toFixed(4)}`;
+  } else if (entry.actual_cost_cents !== null) {
     cost = `$${(entry.actual_cost_cents / 100).toFixed(4)}`;
   } else if (entry.quoted_price_usdc !== null) {
     cost = `~$${entry.quoted_price_usdc.toFixed(4)}`;

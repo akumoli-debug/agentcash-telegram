@@ -14,6 +14,7 @@ export function createHelpCommand() {
         "/cap off - disable user cap confirmations",
         "/research <topic> - plan a multi-step agentic research report",
         "/search <query> - run the single-call Exa search skill",
+        "/exa <query> - search Exa directly with x402",
         "/enrich <email> - run the enrichment skill",
         "/generate <prompt> - run the image generation skill",
         "/history - show your last 10 transactions",

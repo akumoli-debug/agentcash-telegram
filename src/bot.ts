@@ -19,7 +19,7 @@ import { createGroupWalletCommand } from "./commands/groupWallet.js";
 import { createPolicyCommand } from "./commands/policy.js";
 import { createSpendCommand } from "./commands/spend.js";
 import { createInlineQueryHandler } from "./commands/inlineMode.js";
-import { executeSkillRequest } from "./commands/skillCommand.js";
+import { createSkillCommand, executeSkillRequest } from "./commands/skillCommand.js";
 import {
   ensureUserRecord,
   getCallbackData,
@@ -206,7 +206,7 @@ export function createBot(deps: {
   bot.command("cap", createCapCommand(deps));
   bot.command("research", createResearchCommand(deps));
   bot.command("search", createSearchCommand(deps));
-  bot.command("exa", createSearchCommand(deps));
+  bot.command("exa", createSkillCommand({ ...deps, skillName: "exa" }));
   bot.command("enrich", createEnrichCommand(deps));
   bot.command("generate", createGenerateCommand(deps));
   bot.command("history", createHistoryCommand(deps));

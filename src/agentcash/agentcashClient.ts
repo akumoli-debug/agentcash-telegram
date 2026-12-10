@@ -1,3 +1,4 @@
+import { EXA_SEARCH_URL } from "./exaSearch.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -35,11 +36,13 @@ export interface AgentCashFetchResult {
   raw: unknown;
   data: unknown;
   actualCostCents?: number;
+  actualPriceUsdc?: number;
   txHash?: string;
 }
 
 export interface AgentCashFetchOptions {
   idempotencyKey?: string;
+  maxMicroUsdc?: number;
 }
 
 interface WalletCommandInput {
@@ -146,8 +149,14 @@ export class AgentCashClient {
     body?: Record<string, unknown>,
     options: AgentCashFetchOptions = {}
   ): Promise<AgentCashFetchResult> {
-    void options;
     const args = ["fetch", url];
+    if (url === EXA_SEARCH_URL) {
+      const limit = options.maxMicroUsdc;
+      if (limit === undefined || !Number.isSafeInteger(limit) || limit <= 0) {
+        throw new AgentCashError("Direct Exa search requires an approved x402 quote");
+      }
+      args.push("--payment-protocol", "x402", "--payment-network", "base", "--max-amount", String(limit / 1_000_000));
+    }
 
     if (body) {
       args.push("-m", "POST", "-b", JSON.stringify(body));
@@ -157,6 +166,20 @@ export class AgentCashClient {
       wallet,
       homeDir: this.getHomeDir(wallet)
     });
+
+    if (url === EXA_SEARCH_URL) {
+      const metadata = this.asObject(raw.metadata);
+      const payment = this.asObject(metadata?.payment);
+      if (payment?.success === false) throw new AgentCashError("Exa x402 settlement failed");
+      const actualPriceUsdc = this.extractPriceLikeValue({ price: metadata?.price }, ["price"]);
+      return {
+        raw,
+        data: this.unwrapData(raw),
+        actualPriceUsdc,
+        actualCostCents: actualPriceUsdc === undefined ? undefined : Math.ceil(Math.round(actualPriceUsdc * 1_000_000) / 10_000),
+        txHash: typeof payment?.transactionHash === "string" ? payment.transactionHash : undefined
+      };
+    }
 
     return {
       raw,

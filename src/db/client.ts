@@ -67,6 +67,7 @@ export interface QuoteRow {
   canonical_request_json: string;
   request_hash: string;
   quoted_cost_cents: number;
+  quoted_micro_usdc: number | null;
   max_approved_cost_cents: number;
   is_dev_unquoted: number;
   status:
@@ -106,6 +107,7 @@ export interface QuoteInput {
   canonicalRequestJson: string;
   requestHash: string;
   quotedCostCents: number;
+  quotedMicroUsdc?: number;
   maxApprovedCostCents: number;
   isDevUnquoted: boolean;
   expiresAt: string;
@@ -178,6 +180,7 @@ export interface HistoryEntry {
   skill: string | null;
   status: string;
   quoted_price_usdc: number | null;
+  actual_price_usdc: number | null;
   actual_cost_cents: number | null;
   request_hash: string | null;
   created_at: string;
@@ -444,6 +447,7 @@ export class AppDatabase {
     this.ensureTransactionColumn("quote_id", "TEXT");
     this.ensureTransactionColumn("group_id", "TEXT");
     this.ensureTransactionColumn("idempotency_key", "TEXT");
+    this.ensureQuoteColumn("quoted_micro_usdc", "INTEGER");
     this.ensureQuoteColumn("requester_user_id", "TEXT");
     this.ensureQuoteColumn("group_id", "TEXT");
     this.ensureQuoteColumn("requires_group_admin_approval", "INTEGER NOT NULL DEFAULT 0");
@@ -625,6 +629,7 @@ export class AppDatabase {
         canonical_request_json TEXT NOT NULL,
         request_hash TEXT NOT NULL,
         quoted_cost_cents INTEGER NOT NULL,
+        quoted_micro_usdc INTEGER,
         max_approved_cost_cents INTEGER NOT NULL,
         is_dev_unquoted INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'pending',
@@ -1409,10 +1414,10 @@ export class AppDatabase {
         `
           INSERT INTO quotes (
             id, user_hash, wallet_id, skill, endpoint, canonical_request_json, request_hash,
-            quoted_cost_cents, max_approved_cost_cents, is_dev_unquoted, status,
+            quoted_cost_cents, quoted_micro_usdc, max_approved_cost_cents, is_dev_unquoted, status,
             created_at, expires_at, approved_at, executed_at, transaction_id,
             requester_user_id, group_id, requires_group_admin_approval, platform, actor_id_hash, wallet_scope
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?)
         `
       )
       .run(
@@ -1424,6 +1429,7 @@ export class AppDatabase {
         input.canonicalRequestJson,
         input.requestHash,
         input.quotedCostCents,
+        input.quotedMicroUsdc ?? null,
         input.maxApprovedCostCents,
         input.isDevUnquoted ? 1 : 0,
         timestamp,
@@ -2102,6 +2108,7 @@ export class AppDatabase {
             t.skill,
             t.status,
             t.quoted_price_usdc,
+            t.actual_price_usdc,
             t.actual_cost_cents,
             t.request_hash,
             t.created_at,
@@ -2126,6 +2133,7 @@ export class AppDatabase {
             t.skill,
             t.status,
             t.quoted_price_usdc,
+            t.actual_price_usdc,
             t.actual_cost_cents,
             t.request_hash,
             t.created_at,
@@ -2696,8 +2704,8 @@ export class AppDatabase {
         `SELECT DATE(created_at) AS date,
                 COALESCE(skill, 'unknown') AS skill,
                 status,
-                COALESCE(CAST(estimated_cost_cents AS REAL) / 100, 0) AS estimated_usdc,
-                COALESCE(CAST(actual_cost_cents AS REAL) / 100, 0) AS actual_usdc,
+                COALESCE(quoted_price_usdc, CAST(estimated_cost_cents AS REAL) / 100, 0) AS estimated_usdc,
+                COALESCE(actual_price_usdc, CAST(actual_cost_cents AS REAL) / 100, 0) AS actual_usdc,
                 COALESCE(request_hash, '') AS request_hash
          FROM transactions
          WHERE ${col} = ? AND created_at >= ?
